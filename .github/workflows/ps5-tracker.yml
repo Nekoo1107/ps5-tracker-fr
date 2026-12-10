@@ -1,0 +1,52 @@
+name: Suivi PS5 France (< 700 €)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Toutes les 15 minutes, 24h/24 (env. 1500 min jusqu'à Noël = 100% gratuit même en dépôt privé)
+    - cron: "*/15 * * * *"
+
+concurrency:
+  group: ps5-tracker-fr
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ps5_tracker/data/ps5_alerts.sqlite3
+          key: ps5-alerts-${{ github.run_id }}
+          restore-keys: |
+            ps5-alerts-
+
+      - name: Scanner les sites français pour une PS5 < 700 €
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          PUSHOVER_USER_KEY: ${{ secrets.PUSHOVER_USER_KEY }}
+          PUSHOVER_API_TOKEN: ${{ secrets.PUSHOVER_API_TOKEN }}
+          PS5_TRACKER_CONFIG: ${{ secrets.PS5_TRACKER_CONFIG }}
+        run: |
+          CONFIG_FILE="ps5_tracker/config.example.json"
+          if [ -n "$PS5_TRACKER_CONFIG" ]; then
+            printf '%s' "$PS5_TRACKER_CONFIG" > ps5_tracker/config.runtime.json
+            CONFIG_FILE="ps5_tracker/config.runtime.json"
+          fi
+          python -u -m ps5_tracker.tracker --config "$CONFIG_FILE" --no-browser
+        shell: bash
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ps5_tracker/data/ps5_alerts.sqlite3
+          key: ps5-alerts-${{ github.run_id }}

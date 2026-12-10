@@ -1,0 +1,28 @@
+{
+  "max_price_eur": 700.0,
+  "min_price_eur": 250.0,
+  "preferred_edition": "digital",
+  "digital_only": false,
+  "only_in_stock": true,
+  "exclude_used": false,
+  "max_deal_age_days": 7,
+  "interval_minutes": 15,
+  "headless": true,
+  "use_browser": true,
+  "notify_macos": true,
+  "state_db": "ps5_tracker/data/ps5_alerts.sqlite3",
+  "enabled_sources": [
+    "leclerc",
+    "auchan",
+    "ldlc",
+    "materiel_net",
+    "electrodepot",
+    "chocobonplan",
+    "dealabs",
+    "amazon",
+    "cdiscount",
+    "idealo",
+    "carrefour",
+    "ps_direct"
+  ]
+}
