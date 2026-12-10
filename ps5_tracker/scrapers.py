@@ -536,15 +536,15 @@ def scrape_electrodepot(cfg: dict[str, Any]) -> SourceResult:
 
 
 def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any], *, reload_only: bool = False) -> SourceResult:
-    """PlayStation Direct FR via Chromium (lit les vrais boutons Ajouter au panier rendus en JS)."""
+    """PlayStation Direct FR via Chromium : active le filtre officiel Sony 'Exclure les articles en rupture de stock'."""
     url = "https://direct.playstation.com/fr-fr/hardware/ps5"
     try:
         if reload_only and "direct.playstation.com" in (page.url or ""):
             resp = page.reload(wait_until="domcontentloaded", timeout=15000)
-            wait_ms = 2800
+            wait_ms = 2500
         else:
             resp = page.goto(url, wait_until="domcontentloaded", timeout=20000)
-            wait_ms = 4000
+            wait_ms = 3500
         status = resp.status if resp else 0
         page.wait_for_timeout(wait_ms)
         raw = page.content()
@@ -555,73 +555,123 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any], *, reload_only: bool = F
     except Exception as exc:
         return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=str(exc))
 
-    # Extraction DOM directe sur la page hydratée
+    # Fermer la bannière cookies si elle bloque le clic sur le filtre
     try:
-        items = page.evaluate(
-            """() => {
-                const out = [];
-                const seen = new Set();
-                const anchors = Array.from(document.querySelectorAll('a[href*="/api/pdp-redirect/"], a[href*="/fr-fr/buy-consoles/"], a[href*="/fr-fr/hardware/"]'));
-                for (const a of anchors) {
-                    let card = a.parentElement;
-                    if (card && !/€/.test(card.innerText || '') && card.parentElement && (card.parentElement.innerText || '').length < 900) {
-                        card = card.parentElement;
-                    }
-                    if (!card) continue;
-                    const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
-                    if (!text || text.length < 10 || text.length > 900) continue;
-                    if (!/playstation|ps5/i.test(text)) continue;
-                    const href = a.href || '';
-                    const key = href + '|' + text.slice(0, 60);
-                    if (seen.has(key)) continue;
-                    seen.add(key);
+        for sel in (
+            "button:has-text('Tout refuser')",
+            "button:has-text('Tout accepter')",
+            "button:has-text('Accepter')",
+            "#_evidon-decline-button",
+            "#onetrust-reject-all-handler",
+        ):
+            loc = page.locator(sel).first
+            if loc.is_visible(timeout=400):
+                loc.click(timeout=1500)
+                page.wait_for_timeout(500)
+                break
+    except Exception:
+        pass
 
-                    const heading = card.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"]');
-                    const title = heading ? heading.innerText.replace(/\\s+/g, ' ').trim() : text.slice(0, 120);
+    extract_js = """() => {
+        const out = [];
+        const seen = new Set();
+        const anchors = Array.from(document.querySelectorAll('a[href*="/api/pdp-redirect/"], a[href*="/fr-fr/buy-consoles/"]'));
+        for (const a of anchors) {
+            let card = a.parentElement;
+            if (card && !/€/.test(card.innerText || '') && card.parentElement && (card.parentElement.innerText || '').length < 900) {
+                card = card.parentElement;
+            }
+            if (!card) continue;
+            const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (!text || text.length < 10 || text.length > 900) continue;
+            if (!/playstation|ps5/i.test(text)) continue;
+            const href = a.href || '';
+            const idMatch = href.match(/id=([^&]+)/);
+            const key = idMatch ? idMatch[1] : (href + '|' + text.slice(0, 60));
+            if (seen.has(key)) continue;
+            seen.add(key);
 
-                    const buttons = Array.from(card.querySelectorAll('button, a[role="button"], [class*="cta"]'));
-                    const btnLabels = [];
-                    let hasBuyBtn = false;
-                    let hasOosText = /rupture|indisponible|out of stock|épuisé|epuise|bientôt/i.test(text);
-                    for (const btn of buttons) {
-                        const bt = (btn.innerText || '').replace(/\\s+/g, ' ').trim();
-                        if (bt) btnLabels.push(bt.slice(0, 40));
-                        const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true' || /disabled/i.test(btn.className || '');
-                        if (!disabled && /(ajouter|panier|acheter|add to cart|buy now|précommander|precommander|commander)/i.test(bt)) {
-                            hasBuyBtn = true;
-                        }
-                    }
-                    out.push({ title, text, href, hasBuyBtn, hasOosText, btnLabels });
-                }
-                return out;
-            }"""
-        )
+            const heading = card.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"]');
+            const title = heading ? heading.innerText.replace(/\\s+/g, ' ').trim() : text.slice(0, 120);
+            out.push({ title, text, href });
+        }
+        return out;
+    }"""
+
+    try:
+        before_items = page.evaluate(extract_js)
     except Exception as exc:
-        return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=f"DOM eval: {exc}")
+        return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=f"DOM before: {exc}")
+
+    # Ouvrir le tiroir filtres si nécessaire puis activer "Exclure les articles en rupture de stock"
+    filter_active = False
+    try:
+        toggle = page.get_by_text("Exclure les articles en rupture de stock", exact=False).first
+        if not toggle.is_visible(timeout=1000):
+            filt_btn = page.get_by_text("Filtrer", exact=False).first
+            if filt_btn.is_visible(timeout=1000):
+                filt_btn.click(timeout=2000)
+                page.wait_for_timeout(800)
+
+        if toggle.is_visible(timeout=1500):
+            # Vérifier si la case/switch est déjà cochée
+            already_checked = page.evaluate(
+                """() => {
+                    const labels = Array.from(document.querySelectorAll('label, span, div, button'));
+                    const el = labels.find(e => /exclure les articles en rupture/i.test(e.innerText || ''));
+                    if (!el) return false;
+                    const box = el.closest('label, div, button') || el;
+                    const inp = box.querySelector('input[type="checkbox"], [role="switch"], [role="checkbox"]');
+                    if (inp) return !!(inp.checked || inp.getAttribute('aria-checked') === 'true');
+                    return el.getAttribute('aria-checked') === 'true';
+                }"""
+            )
+            if not already_checked:
+                toggle.click(timeout=2500)
+                page.wait_for_timeout(2800)
+            filter_active = bool(
+                page.evaluate(
+                    """() => {
+                        const labels = Array.from(document.querySelectorAll('label, span, div, button'));
+                        const el = labels.find(e => /exclure les articles en rupture/i.test(e.innerText || ''));
+                        if (!el) return false;
+                        const box = el.closest('label, div, button') || el;
+                        const inp = box.querySelector('input[type="checkbox"], [role="switch"], [role="checkbox"]');
+                        if (inp) return !!(inp.checked || inp.getAttribute('aria-checked') === 'true');
+                        return el.getAttribute('aria-checked') === 'true' || /rupture/i.test(window.location.search);
+                    }"""
+                )
+            )
+    except Exception:
+        filter_active = False
+
+    if not filter_active:
+        return SourceResult(
+            "ps_direct",
+            "PlayStation Direct FR",
+            "ok",
+            offers=[],
+            total_scanned=len(before_items),
+            note=f"{len(before_items)} consoles vues mais filtre rupture non activé",
+        )
+
+    try:
+        after_items = page.evaluate(extract_js)
+    except Exception as exc:
+        return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=f"DOM after: {exc}")
 
     offers: list[PS5Offer] = []
-    scanned = 0
-    in_stock_seen = 0
     seen_titles: set[str] = set()
-    sample_btns: set[str] = set()
-
-    for it in items:
+    for it in after_items:
         title = str(it.get("title") or "").strip()
         if not title or title in seen_titles:
             continue
         seen_titles.add(title)
-        scanned += 1
-        for bl in (it.get("btnLabels") or []):
-            if len(sample_btns) < 4:
-                sample_btns.add(str(bl))
         plain = str(it.get("text") or "")
         price = parse_eur_price(plain)
         prod_url = str(it.get("href") or url)
-        # Sur Sony Direct FR : si un bouton d'achat actif est présent OU si le texte de la carte
-        # ne dit pas rupture/indisponible alors que d'autres cartes le disent -> vérifier bouton
-        in_stock = bool(it.get("hasBuyBtn")) and not bool(it.get("hasOosText"))
-        if in_stock:
-            in_stock_seen += 1
+        # Filtre officiel Sony "Exclure les articles en rupture de stock" actif => produits restants en stock !
+        in_stock = detect_in_stock(plain)
         built = _build_offer(
             source="ps_direct",
             merchant="PlayStation Direct FR",
@@ -635,9 +685,8 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any], *, reload_only: bool = F
         if built:
             offers.append(built)
 
-    btn_info = f", boutons={sorted(sample_btns)}" if sample_btns else ""
-    note = f"{scanned} consoles Sony lues ({in_stock_seen} dispo{btn_info})"
-    return SourceResult("ps_direct", "PlayStation Direct FR", "ok", offers=offers, total_scanned=scanned, note=note)
+    note = f"{len(before_items)} consoles -> {len(after_items)} en stock Sony (filtre officiel actif)"
+    return SourceResult("ps_direct", "PlayStation Direct FR", "ok", offers=offers, total_scanned=len(before_items), note=note)
 
 
 def scrape_chocobonplan(cfg: dict[str, Any]) -> SourceResult:
