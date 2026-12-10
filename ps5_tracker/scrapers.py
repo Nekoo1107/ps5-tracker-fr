@@ -536,41 +536,76 @@ def scrape_electrodepot(cfg: dict[str, Any]) -> SourceResult:
 
 
 def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
-    """PlayStation Direct FR via Chrome (nécessaire pour lire le vrai statut stock dynamique)."""
+    """PlayStation Direct FR via Chromium (lit les vrais boutons Ajouter au panier rendus en JS)."""
     url = "https://direct.playstation.com/fr-fr/hardware/ps5"
     try:
-        _, raw = _pw_fetch_page(page, url, wait_ms=2800)
-    except BlockedError as exc:
-        return SourceResult("ps_direct", "PlayStation Direct FR", "blocked_antibot", note=str(exc))
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        status = resp.status if resp else 0
+        page.wait_for_timeout(4500)
+        raw = page.content()
+        if _is_antibot_page(raw, status):
+            return SourceResult("ps_direct", "PlayStation Direct FR", "blocked_antibot", note=f"HTTP {status}")
+        if status >= 400:
+            return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=f"HTTP {status}")
     except Exception as exc:
         return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=str(exc))
 
-    text = html_lib.unescape(raw)
+    # Extraction DOM directe sur la page hydratée (beaucoup plus fiable que des classes CSS figées)
+    try:
+        items = page.evaluate(
+            """() => {
+                const out = [];
+                const seen = new Set();
+                const anchors = Array.from(document.querySelectorAll('a[href*="/api/pdp-redirect/"], a[href*="/fr-fr/buy-consoles/"], a[href*="/fr-fr/hardware/"]'));
+                for (const a of anchors) {
+                    const card = a.closest('li, article, section, [class*="product"], [class*="tile"], [class*="card"], [data-qa]') || a.parentElement;
+                    if (!card) continue;
+                    const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (!text || text.length < 15 || text.length > 900) continue;
+                    if (!/playstation|ps5/i.test(text)) continue;
+                    const href = a.href || '';
+                    const key = href + '|' + text.slice(0, 60);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+
+                    const heading = card.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"]');
+                    const title = heading ? heading.innerText.replace(/\\s+/g, ' ').trim() : text.slice(0, 120);
+
+                    const buttons = Array.from(card.querySelectorAll('button, a[role="button"], [class*="cta"]'));
+                    let hasBuyBtn = false;
+                    let hasOosText = /rupture|indisponible|out of stock|épuisé|epuise|bientôt/i.test(text);
+                    for (const btn of buttons) {
+                        const bt = (btn.innerText || '').trim().toLowerCase();
+                        const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true' || /disabled/i.test(btn.className || '');
+                        if (!disabled && /(ajouter au panier|acheter|add to cart|buy now|précommander|precommander)/i.test(bt)) {
+                            hasBuyBtn = true;
+                        }
+                    }
+                    out.push({ title, text, href, hasBuyBtn, hasOosText });
+                }
+                return out;
+            }"""
+        )
+    except Exception as exc:
+        return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=f"DOM eval: {exc}")
+
     offers: list[PS5Offer] = []
     scanned = 0
+    in_stock_seen = 0
     seen_titles: set[str] = set()
 
-    # Lire les cartes produits rendues (qui portent le vrai bouton Ajouter au panier / Rupture)
-    cards = re.findall(r'<li[^>]*class="[^"]*product-tile[^"]*"[^>]*>.*?</li>', text, re.S)
-    if not cards:
-        cards = re.findall(r'<div[^>]*data-qa="[^"]*product-tile[^"]*"[^>]*>.*?</div>\s*</div>', text, re.S)
-
-    for card in cards:
-        plain = _strip_tags(card)
-        if "ps5" not in plain.lower() and "playstation" not in plain.lower():
+    for it in items:
+        title = str(it.get("title") or "").strip()
+        if not title or title in seen_titles:
             continue
+        seen_titles.add(title)
         scanned += 1
-        title_m = re.search(r"<h[234][^>]*>(.*?)</h[234]>", card, re.S)
-        title = _strip_tags(title_m.group(1)) if title_m else plain[:120]
-        if title in seen_titles:
-            continue
+        plain = str(it.get("text") or "")
         price = parse_eur_price(plain)
-        href_m = re.search(r'href="(/fr-fr/[^"]+)"', card)
-        prod_url = urljoin("https://direct.playstation.com", href_m.group(1)) if href_m else url
-        low = plain.lower()
-        has_buy = any(k in low for k in ("ajouter au panier", "acheter", "précommander", "precommander"))
-        has_oos = not detect_in_stock(plain)
-        in_stock = has_buy and not has_oos
+        prod_url = str(it.get("href") or url)
+        in_stock = bool(it.get("hasBuyBtn")) and not bool(it.get("hasOosText"))
+        if in_stock:
+            in_stock_seen += 1
         built = _build_offer(
             source="ps_direct",
             merchant="PlayStation Direct FR",
@@ -579,12 +614,13 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
             url=prod_url,
             in_stock=in_stock,
             cfg=cfg,
+            direct_url=prod_url,
         )
         if built:
-            seen_titles.add(title)
             offers.append(built)
 
-    return SourceResult("ps_direct", "PlayStation Direct FR", "ok", offers=offers, total_scanned=scanned)
+    note = f"{scanned} consoles Sony lues ({in_stock_seen} avec bouton d'achat actif)"
+    return SourceResult("ps_direct", "PlayStation Direct FR", "ok", offers=offers, total_scanned=scanned, note=note)
 
 
 def scrape_chocobonplan(cfg: dict[str, Any]) -> SourceResult:

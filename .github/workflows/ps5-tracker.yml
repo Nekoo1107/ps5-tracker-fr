@@ -2,9 +2,14 @@ name: Suivi PS5 France (< 700 €)
 
 on:
   workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Durée de la boucle en minutes (ex: 1 pour un test rapide, 28 pour la veille continue)"
+        required: false
+        default: "2"
   schedule:
-    # Toutes les 5 minutes, 24h/24 (dépôt public = minutes GitHub Actions illimitées et gratuites)
-    - cron: "*/5 * * * *"
+    # Déclenché toutes les 30 min sur minutes décalées (:07 et :37), chaque run boucle ~28 min (1 scan/min)
+    - cron: "7,37 * * * *"
 
 concurrency:
   group: ps5-tracker-fr
@@ -13,7 +18,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +33,12 @@ jobs:
           restore-keys: |
             ps5-alerts-
 
-      - name: Scanner les sites français pour une PS5 < 700 €
+      - name: Installer Playwright Chromium (pour PlayStation Direct FR)
+        run: |
+          pip install --quiet "playwright>=1.40,<2"
+          python -m playwright install chromium
+
+      - name: Veille PS5 France toutes les 60 s (fiches exactes + Sony Direct + supermarchés)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -42,7 +52,20 @@ jobs:
             printf '%s' "$PS5_TRACKER_CONFIG" > ps5_tracker/config.runtime.json
             CONFIG_FILE="ps5_tracker/config.runtime.json"
           fi
-          python -u -m ps5_tracker.tracker --config "$CONFIG_FILE" --no-browser
+          DURATION="${{ github.event.inputs.duration_minutes || '28' }}"
+          python -u -m ps5_tracker.tracker \
+            --config "$CONFIG_FILE" \
+            --interval-seconds 60 \
+            --duration-minutes "$DURATION" \
+            --source watchlist \
+            --source ps_direct \
+            --source leclerc \
+            --source auchan \
+            --source ldlc \
+            --source materiel_net \
+            --source electrodepot \
+            --source chocobonplan \
+            --source dealabs
         shell: bash
 
       - uses: actions/cache/save@v4

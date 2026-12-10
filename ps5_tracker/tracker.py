@@ -338,6 +338,8 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="Mode rapide HTTP uniquement (sans Chrome)")
     parser.add_argument("--source", action="append", choices=ALL_SOURCE_NAMES, help="Limiter à une ou plusieurs sources")
     parser.add_argument("--loop", type=float, nargs="?", const=15.0, help="Boucle continue (intervalle en minutes, défaut 15)")
+    parser.add_argument("--interval-seconds", type=int, help="Intervalle en secondes en mode boucle (ex: 60)")
+    parser.add_argument("--duration-minutes", type=float, help="Durée maximale de la boucle en minutes (ex: 28 pour GitHub Actions)")
     parser.add_argument("--json", action="store_true", help="Sortie JSON")
     parser.add_argument("--test-notify", action="store_true", help="Envoyer une alerte de test")
     parser.add_argument("--setup-telegram", action="store_true", help="Assistant simple pour configurer Telegram")
@@ -372,10 +374,19 @@ def main() -> None:
 
     use_browser = False if args.no_browser else cfg.get("use_browser", True)
 
-    if args.loop is not None:
-        interval_min = args.loop if args.loop > 0 else float(cfg.get("interval_minutes", 15))
-        print(f"Mode surveillance continue : scan toutes les {interval_min:g} min (Ctrl+C pour arrêter).")
+    if args.loop is not None or args.interval_seconds is not None:
+        if args.interval_seconds is not None:
+            sleep_sec = max(15, int(args.interval_seconds))
+            label = f"{sleep_sec} s"
+        else:
+            interval_min = args.loop if args.loop and args.loop > 0 else float(cfg.get("interval_minutes", 15))
+            sleep_sec = max(15, int(interval_min * 60))
+            label = f"{interval_min:g} min"
+        deadline = time.monotonic() + (args.duration_minutes * 60.0) if args.duration_minutes else None
+        dur_txt = f" pendant {args.duration_minutes:g} min" if args.duration_minutes else ""
+        print(f"Mode surveillance continue : scan toutes les {label}{dur_txt} (Ctrl+C pour arrêter).", flush=True)
         while True:
+            cycle_start = time.monotonic()
             try:
                 run_scan(
                     cfg,
@@ -388,9 +399,21 @@ def main() -> None:
                 print("\nArrêt demandé.")
                 break
             except Exception as exc:
-                print(f"Erreur durant le cycle : {exc}", file=sys.stderr)
+                print(f"Erreur durant le cycle : {exc}", file=sys.stderr, flush=True)
+
+            if deadline is not None and time.monotonic() >= deadline:
+                print("Durée de session atteinte, arrêt propre.", flush=True)
+                break
+            elapsed = time.monotonic() - cycle_start
+            wait = max(5.0, sleep_sec - elapsed)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 5.0:
+                    print("Durée de session atteinte, arrêt propre.", flush=True)
+                    break
+                wait = min(wait, remaining)
             try:
-                time.sleep(max(10, int(interval_min * 60)))
+                time.sleep(wait)
             except KeyboardInterrupt:
                 print("\nArrêt demandé.")
                 break
