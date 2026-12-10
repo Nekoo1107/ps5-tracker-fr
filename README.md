@@ -69,7 +69,7 @@ Tester les notifications :
 
 ## Lancer 24h/24 (GitHub Actions)
 
-Le workflow [.github/workflows/ps5-tracker.yml](../.github/workflows/ps5-tracker.yml) est déployé sur le dépôt privé **`Nekoo1107/ps5-tracker-fr`** et tourne automatiquement toutes les **15 minutes**, 24h/24, même Mac éteint, avec cache SQLite anti-doublon et alertes Telegram incluant le **lien direct de la page produit**.
+Le workflow [.github/workflows/ps5-tracker.yml](../.github/workflows/ps5-tracker.yml) est déployé sur le dépôt public **`Nekoo1107/ps5-tracker-fr`** : il se déclenche toutes les 30 minutes (`:07` et `:37`) et boucle pendant **28 minutes** avec un scan **toutes les 60 secondes**, 24h/24, même Mac éteint (13 fiches exactes `watchlist` + **PlayStation Direct FR** en DOM réel + E.Leclerc, Auchan, LDLC, Materiel.net, Electro Dépôt, ChocoBonPlan, Dealabs), avec cache SQLite anti-doublon et alertes Telegram incluant le **lien direct de la page produit**.
 
 ## Lancer en arrière-plan sur Mac
 

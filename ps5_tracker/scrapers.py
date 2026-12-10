@@ -558,10 +558,13 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
                 const seen = new Set();
                 const anchors = Array.from(document.querySelectorAll('a[href*="/api/pdp-redirect/"], a[href*="/fr-fr/buy-consoles/"], a[href*="/fr-fr/hardware/"]'));
                 for (const a of anchors) {
-                    const card = a.closest('li, article, section, [class*="product"], [class*="tile"], [class*="card"], [data-qa]') || a.parentElement;
+                    let card = a.parentElement;
+                    if (card && !/€/.test(card.innerText || '') && card.parentElement && (card.parentElement.innerText || '').length < 900) {
+                        card = card.parentElement;
+                    }
                     if (!card) continue;
                     const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
-                    if (!text || text.length < 15 || text.length > 900) continue;
+                    if (!text || text.length < 10 || text.length > 900) continue;
                     if (!/playstation|ps5/i.test(text)) continue;
                     const href = a.href || '';
                     const key = href + '|' + text.slice(0, 60);
