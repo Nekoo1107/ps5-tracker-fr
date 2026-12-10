@@ -4,6 +4,7 @@
   "preferred_edition": "digital",
   "digital_only": false,
   "only_in_stock": true,
+  "only_official_seller": true,
   "exclude_used": false,
   "max_deal_age_days": 7,
   "interval_minutes": 15,
@@ -12,6 +13,7 @@
   "notify_macos": true,
   "state_db": "ps5_tracker/data/ps5_alerts.sqlite3",
   "enabled_sources": [
+    "watchlist",
     "leclerc",
     "auchan",
     "ldlc",
@@ -24,5 +26,72 @@
     "idealo",
     "carrefour",
     "ps_direct"
+  ],
+  "watchlist": [
+    {
+      "merchant": "E.Leclerc",
+      "title": "Console PlayStation 5 Édition Numérique (Modèle Slim) Châssis E",
+      "url": "https://www.e.leclerc/fp/console-playstation-5-edition-numerique-modele-slim-ps5-0711719020837"
+    },
+    {
+      "merchant": "E.Leclerc",
+      "title": "Sony PlayStation 5 (Modèle Slim) Édition Numérique",
+      "url": "https://www.e.leclerc/fp/sony-playstation-5-modele-slim-edition-numerique-0711719577294"
+    },
+    {
+      "merchant": "E.Leclerc",
+      "title": "Pack Console PS5 Édition Numérique Fortnite Flowering Chaos",
+      "url": "https://www.e.leclerc/fp/pack-console-playstation-5-edition-numerique-fortnite-flowering-chaos-edition-limitee-ps5-0711719021735"
+    },
+    {
+      "merchant": "E.Leclerc",
+      "title": "Console PlayStation 5 Édition Standard (Modèle Slim)",
+      "url": "https://www.e.leclerc/fp/console-playstation-5-edition-standard-modele-slim-ps5-0711719021247"
+    },
+    {
+      "merchant": "E.Leclerc",
+      "title": "Pack Console PS5 Slim Fortnite Flowering Chaos",
+      "url": "https://www.e.leclerc/fp/pack-console-playstation-5-modele-slim-fortnite-flowering-chaos-edition-limitee-ps5-0711719021711"
+    },
+    {
+      "merchant": "Auchan",
+      "title": "Sony Console PlayStation 5 Digital Châssis E",
+      "url": "https://www.auchan.fr/sony-console-playstation-5-digital-chassis-e/pr-C1850477"
+    },
+    {
+      "merchant": "Auchan",
+      "title": "Sony Console PlayStation 5 Standard Châssis E",
+      "url": "https://www.auchan.fr/sony-console-playstation-5-standard-chassis-e/pr-C1850479"
+    },
+    {
+      "merchant": "Auchan",
+      "title": "Sony Console PlayStation 5 Standard Modèle Slim",
+      "url": "https://www.auchan.fr/sony-console-playstation-5-standard-modele-slim/pr-C1778922"
+    },
+    {
+      "merchant": "LDLC",
+      "title": "Sony PlayStation 5 Slim Digital Edition",
+      "url": "https://www.ldlc.com/fiche/PB00583327.html"
+    },
+    {
+      "merchant": "LDLC",
+      "title": "Sony PlayStation 5 Slim Digital Edition + Fortnite Flowering Chaos",
+      "url": "https://www.ldlc.com/fiche/PB00715075.html"
+    },
+    {
+      "merchant": "LDLC",
+      "title": "Sony PlayStation 5 Slim Standard",
+      "url": "https://www.ldlc.com/fiche/PB00583324.html"
+    },
+    {
+      "merchant": "Materiel.net",
+      "title": "Sony PlayStation 5 Slim Digital Edition",
+      "url": "https://www.materiel.net/produit/202311160035.html"
+    },
+    {
+      "merchant": "Materiel.net",
+      "title": "Sony PlayStation 5 Slim Standard",
+      "url": "https://www.materiel.net/produit/202311160033.html"
+    }
   ]
 }

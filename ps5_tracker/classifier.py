@@ -223,3 +223,53 @@ def detect_in_stock(text: str) -> bool:
         return True
     norm = normalize_text(text)
     return not bool(_OUT_OF_STOCK_RE.search(norm))
+
+
+OFFICIAL_SELLERS = {
+    "amazon",
+    "amazon.fr",
+    "auchan",
+    "auchan.fr",
+    "boulanger",
+    "carrefour",
+    "cdiscount",
+    "cultura",
+    "darty",
+    "e.leclerc",
+    "electro depot",
+    "fnac",
+    "intermarche",
+    "ldlc",
+    "leclerc",
+    "materiel.net",
+    "micromania",
+    "playstation direct",
+    "playstation direct fr",
+    "sony",
+    "systeme u",
+    "chocobonplan",
+    "dealabs",
+}
+
+_THIRD_PARTY_HINT_RE = re.compile(
+    r"\b(?:vendeur tiers|marketplace|vendeurs tiers|partenaire marketplace)\b",
+    re.I,
+)
+
+
+def is_official_seller(seller_name: str, expected_merchant: str = "", title: str = "") -> bool:
+    """Vérifie que l'offre provient d'une enseigne officielle et non d'un vendeur tiers marketplace."""
+    if _THIRD_PARTY_HINT_RE.search(normalize_text(title)):
+        return False
+    norm_seller = normalize_text(seller_name)
+    if not norm_seller:
+        return False
+    # Format "Auchan (Multishop)" -> vendeur tiers entre parenthèses
+    if "(" in norm_seller and ")" in norm_seller:
+        return False
+    if expected_merchant:
+        norm_exp = normalize_text(expected_merchant)
+        if norm_exp in norm_seller or norm_seller in norm_exp:
+            return True
+    return norm_seller in OFFICIAL_SELLERS
+

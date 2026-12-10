@@ -28,6 +28,7 @@ from .classifier import (
     detect_condition,
     detect_edition,
     detect_in_stock,
+    is_official_seller,
     is_ps5_console,
     parse_eur_price,
     parse_numeric_price,
@@ -194,6 +195,8 @@ def _build_offer(
     if not ok:
         return None
     if cfg.get("only_in_stock", True) and not in_stock:
+        return None
+    if cfg.get("only_official_seller", True) and not is_official_seller(merchant, title=title):
         return None
     condition = detect_condition(title, extra)
     if cfg.get("exclude_used", False) and condition == "occasion":
@@ -1050,8 +1053,137 @@ def scrape_generic_pw(page: Any, source: str, label: str, url: str, cfg: dict[st
     return SourceResult(source, label, "ok", offers=offers, total_scanned=scanned)
 
 
+def _check_exact_product_page(entry: dict[str, str], cfg: dict[str, Any]) -> PS5Offer | None:
+    """Inspecte une fiche produit exacte avec signal positif d'achat + contrôle vendeur officiel."""
+    url = entry["url"]
+    expected_merchant = entry["merchant"]
+    fallback_title = entry.get("title", "Console PS5")
+
+    raw = http_get(url, timeout=12)
+    text = html_lib.unescape(raw)
+    only_official = bool(cfg.get("only_official_seller", True))
+
+    # 1. Priorité au JSON-LD Schema.org (E.Leclerc, LDLC, Materiel.net…) :
+    #    exige un signal positif explicite "schema.org/InStock" + vendeur officiel.
+    scripts = re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', text, re.S | re.I)
+    saw_jsonld_offer = False
+    best_offer: PS5Offer | None = None
+
+    for raw_j in scripts:
+        if "product" not in raw_j.lower():
+            continue
+        try:
+            data = json.loads(raw_j.strip())
+        except Exception:
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict) or "product" not in str(node.get("@type", "")).lower():
+                continue
+            title = str(node.get("name") or fallback_title).strip()
+            raw_offers = node.get("offers")
+            if isinstance(raw_offers, dict):
+                raw_offers = [raw_offers]
+            elif not isinstance(raw_offers, list):
+                raw_offers = []
+            for ro in raw_offers:
+                if not isinstance(ro, dict):
+                    continue
+                otype = str(ro.get("@type", "")).lower()
+                if otype == "aggregateoffer":
+                    continue
+                saw_jsonld_offer = True
+                avail = str(ro.get("availability", ""))
+                # Signal positif strict : doit explicitement dire InStock (ou LimitedAvailability / PreOrder)
+                positive_stock = bool(re.search(r"(?:InStock|LimitedAvailability|PreOrder)", avail, re.I))
+                if not positive_stock:
+                    continue
+                seller_obj = ro.get("seller")
+                seller_name = (
+                    str(seller_obj.get("name", "")).strip()
+                    if isinstance(seller_obj, dict)
+                    else expected_merchant
+                )
+                if only_official and not is_official_seller(seller_name, expected_merchant=expected_merchant, title=title):
+                    continue
+                price = parse_numeric_price(ro.get("price"))
+                built = _build_offer(
+                    source="watchlist",
+                    merchant=seller_name or expected_merchant,
+                    title=title,
+                    price_eur=price,
+                    url=url,
+                    in_stock=True,
+                    cfg=cfg,
+                    direct_url=url,
+                )
+                if built and (best_offer is None or built.price_eur < best_offer.price_eur):
+                    best_offer = built
+
+    if saw_jsonld_offer:
+        return best_offer
+
+    # 2. Fallback HTML (ex. Auchan) : exige explicitement "Ajouter au panier" + "Vendu par <marchand>"
+    plain = _strip_tags(text)
+    has_add_to_cart = bool(re.search(r"\b(?:ajouter au panier|acheter maintenant)\b", plain, re.I))
+    if not has_add_to_cart:
+        return None
+
+    # Sur Auchan, chaque offre affiche "Vendu par <vendeur> <prix €>"
+    seller_prices = re.findall(
+        r"Vendu(?:\s+et\s+exp[ée]di[ée])?\s+par\s+([A-Za-z0-9À-ÿ ._-]{2,35})\s+([\d\s\u00a0\u202f]{2,8}(?:[.,]\d{2})?\s*€)",
+        plain,
+        re.I,
+    )
+    for seller_raw, price_raw in seller_prices:
+        seller_clean = seller_raw.strip()
+        if only_official and not is_official_seller(seller_clean, expected_merchant=expected_merchant, title=fallback_title):
+            continue
+        price = parse_eur_price(price_raw)
+        built = _build_offer(
+            source="watchlist",
+            merchant=seller_clean,
+            title=fallback_title,
+            price_eur=price,
+            url=url,
+            in_stock=True,
+            cfg=cfg,
+            direct_url=url,
+        )
+        if built and (best_offer is None or built.price_eur < best_offer.price_eur):
+            best_offer = built
+    return best_offer
+
+
+def scrape_watchlist(cfg: dict[str, Any]) -> SourceResult:
+    """Surveille directement les fiches produit exactes (bouton Ajouter au panier / InStock + vendeur officiel)."""
+    watchlist: list[dict[str, str]] = cfg.get("watchlist", [])
+    if not watchlist:
+        return SourceResult("watchlist", "Pages produit exactes", "skipped", note="Liste vide")
+
+    offers: list[PS5Offer] = []
+    scanned = 0
+    errors = 0
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(watchlist))) as pool:
+        futs = {pool.submit(_check_exact_product_page, entry, cfg): entry for entry in watchlist}
+        for fut in concurrent.futures.as_completed(futs):
+            scanned += 1
+            try:
+                off = fut.result()
+                if off:
+                    offers.append(off)
+            except Exception:
+                errors += 1
+
+    note = f"{errors} fiche(s) en erreur" if errors else f"{scanned} fiches vérifiées (vendeur officiel + InStock)"
+    return SourceResult("watchlist", "Pages produit exactes", "ok", offers=offers, total_scanned=scanned, note=note)
+
+
 # Registre complet des sources supportées
 HTTP_SCRAPERS = {
+    "watchlist": scrape_watchlist,
     "leclerc": scrape_leclerc,
     "auchan": scrape_auchan,
     "ldlc": scrape_ldlc,

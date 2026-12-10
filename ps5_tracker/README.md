@@ -67,8 +67,12 @@ Tester les notifications :
 .venv/bin/python -m ps5_tracker.tracker --test-notify
 ```
 
+## Lancer 24h/24 (GitHub Actions)
+
+Le workflow [.github/workflows/ps5-tracker.yml](../.github/workflows/ps5-tracker.yml) est déployé sur le dépôt privé **`Nekoo1107/ps5-tracker-fr`** et tourne automatiquement toutes les **15 minutes**, 24h/24, même Mac éteint, avec cache SQLite anti-doublon et alertes Telegram incluant le **lien direct de la page produit**.
+
 ## Lancer en arrière-plan sur Mac
 
 ```bash
-nohup .venv/bin/python -m ps5_tracker.tracker --loop 10 > ps5_tracker/tracker.log 2>&1 &
+nohup .venv/bin/python -u -m ps5_tracker.tracker --loop 10 > ps5_tracker/tracker.log 2>&1 &
 ```

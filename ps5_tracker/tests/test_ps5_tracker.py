@@ -10,6 +10,7 @@ from ps5_tracker.classifier import (
     detect_condition,
     detect_edition,
     detect_in_stock,
+    is_official_seller,
     is_ps5_console,
     parse_eur_price,
 )
@@ -69,6 +70,16 @@ class TestClassifier(unittest.TestCase):
         self.assertEqual(detect_condition("Console PS5 Slim reconditionnée"), "reconditionne")
         self.assertEqual(detect_condition("Console PS5 occasion"), "occasion")
         self.assertEqual(detect_condition("Console PS5 Slim Digital"), "neuf")
+
+    def test_official_seller_filter(self) -> None:
+        self.assertTrue(is_official_seller("E.Leclerc", expected_merchant="E.Leclerc"))
+        self.assertTrue(is_official_seller("Auchan", expected_merchant="Auchan"))
+        self.assertTrue(is_official_seller("LDLC", expected_merchant="LDLC"))
+        self.assertTrue(is_official_seller("Amazon.fr"))
+        self.assertFalse(is_official_seller("Jeux Video Du Net", expected_merchant="E.Leclerc"))
+        self.assertFalse(is_official_seller("Multishop", expected_merchant="Auchan"))
+        self.assertFalse(is_official_seller("Auchan (Multishop)"))
+        self.assertFalse(is_official_seller("Amazon.fr", title="Console PS5 Digital (vendeur tiers)"))
 
 
 class TestStoreAndSorting(unittest.TestCase):

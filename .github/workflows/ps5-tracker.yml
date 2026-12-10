@@ -3,8 +3,8 @@ name: Suivi PS5 France (< 700 €)
 on:
   workflow_dispatch:
   schedule:
-    # Toutes les 15 minutes, 24h/24 (env. 1500 min jusqu'à Noël = 100% gratuit même en dépôt privé)
-    - cron: "*/15 * * * *"
+    # Toutes les 5 minutes, 24h/24 (dépôt public = minutes GitHub Actions illimitées et gratuites)
+    - cron: "*/5 * * * *"
 
 concurrency:
   group: ps5-tracker-fr
