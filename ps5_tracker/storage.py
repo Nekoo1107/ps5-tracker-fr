@@ -40,21 +40,36 @@ class AlertStore:
         )
         self.conn.commit()
 
-    def get_last_alerted_price(self, offer: PS5Offer) -> Decimal | None:
+    def get_last_alert(self, offer: PS5Offer) -> tuple[Decimal, float] | None:
+        """Retourne (prix, age_en_minutes) de la dernière alerte pour cette offre."""
         row = self.conn.execute(
-            "SELECT price FROM alerts WHERE key = ?",
+            "SELECT price, (julianday('now') - julianday(sent_at)) * 1440.0 FROM alerts WHERE key = ?",
             (offer.dedup_key,),
         ).fetchone()
-        return Decimal(row[0]) if row else None
+        if not row:
+            return None
+        return Decimal(row[0]), float(row[1] or 0.0)
 
-    def should_alert(self, offer: PS5Offer) -> tuple[bool, Decimal | None]:
-        """Retourne (True, previous_price) si nouvelle offre ou baisse de prix."""
-        old = self.get_last_alerted_price(offer)
-        if old is None:
+    def get_last_alerted_price(self, offer: PS5Offer) -> Decimal | None:
+        info = self.get_last_alert(offer)
+        return info[0] if info else None
+
+    def should_alert(
+        self,
+        offer: PS5Offer,
+        *,
+        realert_cooldown_minutes: float | None = 25.0,
+    ) -> tuple[bool, Decimal | None]:
+        """Retourne (True, previous_price) si nouvelle offre, baisse de prix, ou nouvelle vague après cooldown."""
+        info = self.get_last_alert(offer)
+        if info is None:
             return True, None
-        if offer.price_eur < old:
-            return True, old
-        return False, old
+        old_price, age_min = info
+        if offer.price_eur < old_price:
+            return True, old_price
+        if realert_cooldown_minutes is not None and age_min >= realert_cooldown_minutes:
+            return True, None
+        return False, old_price
 
     def record_alert(self, offer: PS5Offer) -> None:
         self.conn.execute(

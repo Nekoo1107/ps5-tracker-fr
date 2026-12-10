@@ -535,13 +535,18 @@ def scrape_electrodepot(cfg: dict[str, Any]) -> SourceResult:
     return SourceResult("electrodepot", "Electro Dépôt", "ok", offers=offers, total_scanned=scanned + jl_scanned)
 
 
-def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
+def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any], *, reload_only: bool = False) -> SourceResult:
     """PlayStation Direct FR via Chromium (lit les vrais boutons Ajouter au panier rendus en JS)."""
     url = "https://direct.playstation.com/fr-fr/hardware/ps5"
     try:
-        resp = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+        if reload_only and "direct.playstation.com" in (page.url or ""):
+            resp = page.reload(wait_until="domcontentloaded", timeout=15000)
+            wait_ms = 2800
+        else:
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            wait_ms = 4000
         status = resp.status if resp else 0
-        page.wait_for_timeout(4500)
+        page.wait_for_timeout(wait_ms)
         raw = page.content()
         if _is_antibot_page(raw, status):
             return SourceResult("ps_direct", "PlayStation Direct FR", "blocked_antibot", note=f"HTTP {status}")
@@ -550,7 +555,7 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
     except Exception as exc:
         return SourceResult("ps_direct", "PlayStation Direct FR", "error", note=str(exc))
 
-    # Extraction DOM directe sur la page hydratée (beaucoup plus fiable que des classes CSS figées)
+    # Extraction DOM directe sur la page hydratée
     try:
         items = page.evaluate(
             """() => {
@@ -575,16 +580,18 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
                     const title = heading ? heading.innerText.replace(/\\s+/g, ' ').trim() : text.slice(0, 120);
 
                     const buttons = Array.from(card.querySelectorAll('button, a[role="button"], [class*="cta"]'));
+                    const btnLabels = [];
                     let hasBuyBtn = false;
                     let hasOosText = /rupture|indisponible|out of stock|épuisé|epuise|bientôt/i.test(text);
                     for (const btn of buttons) {
-                        const bt = (btn.innerText || '').trim().toLowerCase();
+                        const bt = (btn.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (bt) btnLabels.push(bt.slice(0, 40));
                         const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true' || /disabled/i.test(btn.className || '');
-                        if (!disabled && /(ajouter au panier|acheter|add to cart|buy now|précommander|precommander)/i.test(bt)) {
+                        if (!disabled && /(ajouter|panier|acheter|add to cart|buy now|précommander|precommander|commander)/i.test(bt)) {
                             hasBuyBtn = true;
                         }
                     }
-                    out.push({ title, text, href, hasBuyBtn, hasOosText });
+                    out.push({ title, text, href, hasBuyBtn, hasOosText, btnLabels });
                 }
                 return out;
             }"""
@@ -596,6 +603,7 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
     scanned = 0
     in_stock_seen = 0
     seen_titles: set[str] = set()
+    sample_btns: set[str] = set()
 
     for it in items:
         title = str(it.get("title") or "").strip()
@@ -603,9 +611,14 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
             continue
         seen_titles.add(title)
         scanned += 1
+        for bl in (it.get("btnLabels") or []):
+            if len(sample_btns) < 4:
+                sample_btns.add(str(bl))
         plain = str(it.get("text") or "")
         price = parse_eur_price(plain)
         prod_url = str(it.get("href") or url)
+        # Sur Sony Direct FR : si un bouton d'achat actif est présent OU si le texte de la carte
+        # ne dit pas rupture/indisponible alors que d'autres cartes le disent -> vérifier bouton
         in_stock = bool(it.get("hasBuyBtn")) and not bool(it.get("hasOosText"))
         if in_stock:
             in_stock_seen += 1
@@ -614,7 +627,7 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
             merchant="PlayStation Direct FR",
             title=title,
             price_eur=price,
-            url=prod_url,
+            url=url,
             in_stock=in_stock,
             cfg=cfg,
             direct_url=prod_url,
@@ -622,7 +635,8 @@ def scrape_ps_direct_pw(page: Any, cfg: dict[str, Any]) -> SourceResult:
         if built:
             offers.append(built)
 
-    note = f"{scanned} consoles Sony lues ({in_stock_seen} avec bouton d'achat actif)"
+    btn_info = f", boutons={sorted(sample_btns)}" if sample_btns else ""
+    note = f"{scanned} consoles Sony lues ({in_stock_seen} dispo{btn_info})"
     return SourceResult("ps_direct", "PlayStation Direct FR", "ok", offers=offers, total_scanned=scanned, note=note)
 
 

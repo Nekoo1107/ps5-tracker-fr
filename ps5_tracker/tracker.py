@@ -34,6 +34,7 @@ from .scrapers import (
     PW_GENERIC_SOURCES,
     USER_AGENT,
     scrape_generic_pw,
+    scrape_ps_direct_pw,
 )
 from .storage import AlertStore
 
@@ -174,9 +175,10 @@ def run_scan(
     enable_macos = bool(cfg.get("notify_macos", True))
 
     alerted_count = 0
+    cooldown = cfg.get("realert_cooldown_minutes", 25.0)
     for off in offers:
         store.record_seen(off)
-        should, prev_price = store.should_alert(off)
+        should, prev_price = store.should_alert(off, realert_cooldown_minutes=cooldown)
         if not should:
             continue
         if not dry_run:
@@ -272,6 +274,167 @@ def _print_report(
     print("=================================================================\n")
 
 
+def run_fast_session(
+    cfg: dict[str, Any],
+    *,
+    sony_interval_sec: int = 20,
+    full_interval_sec: int = 60,
+    duration_minutes: float | None = 23.0,
+    dry_run: bool = False,
+    only_sources: list[str] | None = None,
+) -> None:
+    """Boucle haute vitesse : garde Chromium ouvert pour Sony Direct FR toutes les ~20 s
+    et scanne tous les autres sites HTTP toutes les ~60 s."""
+    enabled = only_sources or cfg.get("enabled_sources", ALL_SOURCE_NAMES)
+    http_list = [s for s in enabled if s in HTTP_SCRAPERS]
+    watch_sony = "ps_direct" in enabled
+
+    db_path = Path(cfg.get("state_db", "ps5_tracker/data/ps5_alerts.sqlite3"))
+    if not db_path.is_absolute():
+        db_path = REPO_DIR / db_path
+    store = AlertStore(db_path)
+    max_price = Decimal(str(cfg.get("max_price_eur", 700)))
+    enable_macos = bool(cfg.get("notify_macos", True))
+    prefer_digital = cfg.get("preferred_edition", "digital") == "digital"
+    digital_only = bool(cfg.get("digital_only", False))
+    cooldown = cfg.get("realert_cooldown_minutes", 25.0)
+
+    deadline = time.monotonic() + (duration_minutes * 60.0) if duration_minutes else None
+    print(
+        f"Mode haute vitesse : Sony Direct FR toutes les {sony_interval_sec}s | "
+        f"tous les autres sites toutes les {full_interval_sec}s"
+        + (f" pendant {duration_minutes:g} min" if duration_minutes else ""),
+        flush=True,
+    )
+
+    pw_ctx = None
+    browser = None
+    context = None
+    sony_page = None
+
+    def _ensure_sony_page() -> Any:
+        nonlocal pw_ctx, browser, context, sony_page
+        if sony_page is not None:
+            return sony_page
+        from playwright.sync_api import sync_playwright
+
+        pw_ctx = sync_playwright().start()
+        browser = _launch_browser(pw_ctx, headless=cfg.get("headless", True))
+        context = browser.new_context(
+            locale="fr-FR",
+            timezone_id="Europe/Paris",
+            viewport={"width": 1280, "height": 900},
+            user_agent=USER_AGENT,
+        )
+        sony_page = context.new_page()
+        sony_page.set_default_timeout(15000)
+        sony_page.set_default_navigation_timeout(15000)
+        sony_page.route(
+            "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,mp4,webm}",
+            lambda route: route.abort(),
+        )
+        return sony_page
+
+    def _close_browser() -> None:
+        nonlocal pw_ctx, browser, context, sony_page
+        for obj in (context, browser, pw_ctx):
+            if obj is not None:
+                try:
+                    obj.close() if hasattr(obj, "close") else obj.stop()
+                except Exception:
+                    pass
+        pw_ctx = browser = context = sony_page = None
+
+    last_full_scan = 0.0
+    tick = 0
+
+    try:
+        while True:
+            tick += 1
+            t0 = time.monotonic()
+            cycle_results: list[SourceResult] = []
+            do_full = (t0 - last_full_scan) >= full_interval_sec or tick == 1
+
+            # Lancer le scan HTTP en parallèle du reload Sony Direct si c'est un cycle complet
+            http_future = None
+            pool = None
+            if do_full and http_list:
+                last_full_scan = t0
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                http_future = pool.submit(_run_http_sources, http_list, cfg)
+
+            if watch_sony:
+                try:
+                    pg = _ensure_sony_page()
+                    s_res = scrape_ps_direct_pw(pg, cfg, reload_only=(tick > 1))
+                    cycle_results.append(s_res)
+                except Exception as exc:
+                    cycle_results.append(SourceResult("ps_direct", "PlayStation Direct FR", "error", note=str(exc)))
+                    _close_browser()
+
+            if http_future is not None:
+                try:
+                    cycle_results.extend(http_future.result(timeout=45))
+                except Exception as exc:
+                    cycle_results.append(SourceResult("http", "HTTP", "error", note=str(exc)))
+                if pool is not None:
+                    pool.shutdown(wait=False)
+
+            seen: dict[str, PS5Offer] = {}
+            for r in cycle_results:
+                for off in r.offers:
+                    if digital_only and not off.is_digital:
+                        continue
+                    prev = seen.get(off.dedup_key)
+                    if prev is None or off.price_eur < prev.price_eur:
+                        seen[off.dedup_key] = off
+
+            offers = _sort_offers(list(seen.values()), prefer_digital=prefer_digital)
+            alerted = 0
+            for off in offers:
+                store.record_seen(off)
+                should, prev_price = store.should_alert(off, realert_cooldown_minutes=cooldown)
+                if not should:
+                    continue
+                if not dry_run:
+                    channels = send_offer_alert(
+                        off,
+                        max_price=max_price,
+                        previous_price=prev_price,
+                        enable_macos=enable_macos,
+                    )
+                    store.record_alert(off)
+                    alerted += 1
+                    ch_str = ", ".join(channels) if channels else "terminal"
+                    print(f"🚨 ALERTE ENVOYÉE ({ch_str}) : {off.merchant} — {off.price_eur:.2f} € — {off.product_url}", flush=True)
+
+            if do_full or offers or tick == 1:
+                _print_report(cycle_results, offers, max_price, dry_run=dry_run, alerted_count=alerted)
+            else:
+                now = datetime.now().strftime("%H:%M:%S")
+                s_summary = " | ".join(f"{r.source}:{r.status}({r.total_scanned}, <=700={len(r.offers)})" for r in cycle_results)
+                print(f"[{now}] tick #{tick:02d} fast-check -> {s_summary}", flush=True)
+
+            if deadline is not None and time.monotonic() >= deadline:
+                print("Fin de session haute vitesse atteinte, arrêt propre.", flush=True)
+                break
+
+            elapsed = time.monotonic() - t0
+            wait = max(3.0, sony_interval_sec - elapsed)
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 3.0:
+                    print("Fin de session haute vitesse atteinte, arrêt propre.", flush=True)
+                    break
+                wait = min(wait, rem)
+            time.sleep(wait)
+    except KeyboardInterrupt:
+        print("\nArrêt demandé.")
+    finally:
+        _close_browser()
+        store.close()
+
+
 def _interactive_setup_telegram() -> bool:
     """Assistant interactif en 2 étapes : colle le token -> récupère le chat_id -> écrit .env."""
     print("\n=== Configuration Telegram PS5 ===")
@@ -339,7 +502,8 @@ def main() -> None:
     parser.add_argument("--source", action="append", choices=ALL_SOURCE_NAMES, help="Limiter à une ou plusieurs sources")
     parser.add_argument("--loop", type=float, nargs="?", const=15.0, help="Boucle continue (intervalle en minutes, défaut 15)")
     parser.add_argument("--interval-seconds", type=int, help="Intervalle en secondes en mode boucle (ex: 60)")
-    parser.add_argument("--duration-minutes", type=float, help="Durée maximale de la boucle en minutes (ex: 28 pour GitHub Actions)")
+    parser.add_argument("--fast-sony-seconds", type=int, help="Mode haute vitesse : garde Chromium ouvert et scanne Sony Direct toutes les N secondes (ex: 20)")
+    parser.add_argument("--duration-minutes", type=float, help="Durée maximale de la boucle en minutes (ex: 23 pour GitHub Actions)")
     parser.add_argument("--json", action="store_true", help="Sortie JSON")
     parser.add_argument("--test-notify", action="store_true", help="Envoyer une alerte de test")
     parser.add_argument("--setup-telegram", action="store_true", help="Assistant simple pour configurer Telegram")
@@ -373,6 +537,17 @@ def main() -> None:
         cfg["only_in_stock"] = False
 
     use_browser = False if args.no_browser else cfg.get("use_browser", True)
+
+    if args.fast_sony_seconds is not None:
+        run_fast_session(
+            cfg,
+            sony_interval_sec=max(10, int(args.fast_sony_seconds)),
+            full_interval_sec=max(30, int(args.interval_seconds or 60)),
+            duration_minutes=args.duration_minutes,
+            dry_run=args.dry_run,
+            only_sources=args.source,
+        )
+        return
 
     if args.loop is not None or args.interval_seconds is not None:
         if args.interval_seconds is not None:

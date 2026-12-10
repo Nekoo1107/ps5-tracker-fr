@@ -93,6 +93,11 @@ class TestStoreAndSorting(unittest.TestCase):
 
             o2 = PS5Offer("leclerc", "E.Leclerc", "Console PS5 Slim Digital", Decimal("549.99"), "https://x/1", "digital")
             self.assertEqual(store.should_alert(o2), (True, Decimal("599.99")))
+            store.record_alert(o2)
+            # Simule une 2ème vague 30 min plus tard au même prix -> doit ré-alerter
+            store.conn.execute("UPDATE alerts SET sent_at = datetime('now', '-30 minutes')")
+            store.conn.commit()
+            self.assertEqual(store.should_alert(o2, realert_cooldown_minutes=25.0), (True, None))
             store.close()
 
     def test_digital_priority_sorting(self) -> None:

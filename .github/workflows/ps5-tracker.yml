@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       duration_minutes:
-        description: "Durée de la boucle en minutes (ex: 1 pour un test rapide, 28 pour la veille continue)"
+        description: "Durée de la session en minutes (ex: 1 pour test rapide, 23 pour veille 24/7)"
         required: false
         default: "2"
   schedule:
-    # Déclenché toutes les 30 min sur minutes décalées (:07 et :37), chaque run boucle ~28 min (1 scan/min)
-    - cron: "7,37 * * * *"
+    # 3 créneaux décalés par heure (:03, :23, :43) + boucle 23 min avec concurrency => zéro trou 24h/24
+    - cron: "3,23,43 * * * *"
 
 concurrency:
   group: ps5-tracker-fr
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -33,12 +33,20 @@ jobs:
           restore-keys: |
             ps5-alerts-
 
+      - uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-v1
+
       - name: Installer Playwright Chromium (pour PlayStation Direct FR)
         run: |
           pip install --quiet "playwright>=1.40,<2"
-          python -m playwright install chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            python -m playwright install chromium
+          fi
 
-      - name: Veille PS5 France toutes les 60 s (fiches exactes + Sony Direct + supermarchés)
+      - name: Veille haute vitesse (Sony Direct 20s + fiches exactes & supermarchés 60s)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -52,9 +60,10 @@ jobs:
             printf '%s' "$PS5_TRACKER_CONFIG" > ps5_tracker/config.runtime.json
             CONFIG_FILE="ps5_tracker/config.runtime.json"
           fi
-          DURATION="${{ github.event.inputs.duration_minutes || '28' }}"
+          DURATION="${{ github.event.inputs.duration_minutes || '23' }}"
           python -u -m ps5_tracker.tracker \
             --config "$CONFIG_FILE" \
+            --fast-sony-seconds 20 \
             --interval-seconds 60 \
             --duration-minutes "$DURATION" \
             --source watchlist \
